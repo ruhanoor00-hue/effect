@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Gojo Cursed Technique - RUHAN</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #05060b;
+      font-family: system-ui, -apple-system, sans-serif;
+      touch-action: none;
+    }
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+    }
+    video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      opacity: 0.92;
+    }
+    canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      z-index: 10;
+      pointer-events: none;
+    }
+    .badge {
+      background: rgba(10, 14, 26, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #e8eefc;
+      padding: 8px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      backdrop-filter: blur(8px);
+    }
+    .controls {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    button {
+      background: rgba(15, 20, 38, 0.85);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.22);
+      padding: 9px 14px;
+      border-radius: 12px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:active { transform: scale(0.97); }
+    .watermark {
+      position: fixed;
+      right: 14px;
+      bottom: 64px;
+      font-weight: 800;
+      letter-spacing: 3px;
+      font-size: 14px;
+      text-transform: uppercase;
+      pointer-events: none;
+      z-index: 9;
+      background: linear-gradient(90deg, #ff2a55, #38bdf8, #c084fc, #ff2a55);
+      background-size: 300% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      filter: drop-shadow(0 0 8px rgba(168, 85, 247, 0.7));
+      animation: rgbGlow 4s linear infinite;
+    }
+    @keyframes rgbGlow {
+      0% { background-position: 0% 50%; }
+      100% { background-position: 300% 50%; }
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="video" playsinline autoplay muted></video>
+    <canvas id="fx"></canvas>
+  </div>
+
+  <div class="hud">
+    <div class="badge" id="status">Mode: Waiting for Camera / Touch</div>
+    <div class="badge" id="stateLabel">State: IDLE</div>
+  </div>
+
+  <div class="watermark">RUHAN</div>
+
+  <div class="controls">
+    <button id="btnCam">ক্যামেরা চালু</button>
+    <button id="btnTestBlue">Test Blue</button>
+    <button id="btnTestRed">Test Red</button>
+    <button id="btnTestPurple">Test Purple</button>
+    <button id="btnFlick">Blast (টুকা)</button>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('fx');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const stateEl = document.getElementById('stateLabel');
+
+    let W = canvas.width = window.innerWidth;
+    let H = canvas.height = window.innerHeight;
+    window.addEventListener('resize', () => {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    });
+
+    // ইফেক্ট স্টেট
+    let blueOrb = null;     // { x, y, r, active }
+    let redOrb = null;      // { x, y, r, active }
+    let purpleOrb = null;   // { x, y, r, vx, vy, launched, targetX, targetY }
+    let particles = [];
+    let shockwaves = [];
+    let shake = 0;
+
+    // টুকা (flick) ডিটেক্ট করার জন্য আগের ফ্রেমের পজিশন
+    let prevFinger = null;
+    let lastBlastTime = 0;
+
+    // Web Audio API দিয়ে হালকা সাউন্ড ইফেক্ট
+    let audioCtx = null;
+    function playTone(freq, duration, type = 'sine', gainVal = 0.08) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (_) {}
+    }
+
+    function spawnParticles(x, y, color, count = 26, speed = 7) {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const spd = (0.3 + Math.random()) * speed;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * spd,
+          vy: Math.sin(angle) * spd,
+          life: 1,
+          decay: 0.02 + Math.random() * 0.03,
+          size: 2 + Math.random() * 5,
+          color
+        });
+      }
+    }
+
+    function triggerBlast(x, y, color = '#c084fc') {
+      const now = performance.now();
+      if (now - lastBlastTime < 260) return;
+      lastBlastTime = now;
+
+      shockwaves.push({ x, y, r: 10, maxR: Math.max(W, H) * 0.45, color, alpha: 1 });
+      shockwaves.push({ x, y, r: 4, maxR: Math.max(W, H) * 0.25, color: '#ffffff', alpha: 0.9 });
+      spawnParticles(x, y, '#38bdf8', 45, 13);
+      spawnParticles(x, y, '#ff2a55', 45, 13);
+      spawnParticles(x, y, '#d8b4fe', 70, 16);
+      shake = 24;
+      playTone(110, 0.45, 'sawtooth', 0.14);
+      setTimeout(() => playTone(55, 0.6, 'triangle', 0.18), 60);
+    }
+
+    function launchPurpleFrom(x, y) {
+      const targetX = x < W * 0.5 ? W * 0.82 : W * 0.18;
+      const targetY = H * 0.35 + (Math.random() - 0.5) * H * 0.25;
+      purpleOrb = {
+        x, y,
+        r: 34,
+        targetX,
+        targetY,
+        launched: true,
+        exploded: false,
+        timer: 0
+      };
+      blueOrb = null;
+      redOrb = null;
+      playTone(520, 0.22, 'sine', 0.12);
+    }
+
+    function updateOrbs() {
+      // দুইটা আঙুল একসাথে থাকলে মার্জ করে Hollow Purple বানানো
+      if (blueOrb && redOrb) {
+        const dx = redOrb.x - blueOrb.x;
+        const dy = redOrb.y - blueOrb.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist < 110) {
+          const mx = (blueOrb.x + redOrb.x) * 0.5;
+          const my = (blueOrb.y + redOrb.y) * 0.5;
+          purpleOrb = {
+            x: mx,
+            y: my,
+            r: 42,
+            targetX: mx,
+            targetY: my,
+            launched: false,
+            exploded: false,
+            timer: 0
+          };
+          blueOrb = null;
+          redOrb = null;
+          spawnParticles(mx, my, '#c084fc', 35, 8);
+          playTone(640, 0.25, 'triangle', 0.1);
+        }
+      }
+
+      if (purpleOrb && purpleOrb.launched && !purpleOrb.exploded) {
+        purpleOrb.x += (purpleOrb.targetX - purpleOrb.x) * 0.14;
+        purpleOrb.y += (purpleOrb.targetY - purpleOrb.y) * 0.14;
+        purpleOrb.r += 1.4;
+        purpleOrb.timer++;
+        spawnParticles(purpleOrb.x, purpleOrb.y, '#a855f7', 4, 4);
+
+        const distToTarget = Math.hypot(purpleOrb.targetX - purpleOrb.x, purpleOrb.targetY - purpleOrb.y);
+        if (distToTarget < 28 || purpleOrb.timer > 42) {
+          purpleOrb.exploded = true;
+          triggerBlast(purpleOrb.x, purpleOrb.y, '#c084fc');
+          purpleOrb = null;
+        }
+      }
+    }
+
+    function drawOrb(x, y, r, coreColor, glowColor) {
+      const grad = ctx.createRadialGradient(x, y, r * 0.1, x, y, r * 2.4);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.25, coreColor);
+      grad.addColorStop(0.6, glowColor);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // ঘূর্ণায়মান রিং
+      ctx.strokeStyle = coreColor;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 1.15, performance.now() * 0.006, performance.now() * 0.006 + Math.PI * 1.4);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function render() {
+      updateOrbs();
+
+      ctx.save();
+      if (shake > 0) {
+        const sx = (Math.random() - 0.5) * shake;
+        const sy = (Math.random() - 0.5) * shake;
+        ctx.translate(sx, sy);
+        shake *= 0.86;
+        if (shake < 0.5) shake = 0;
+      }
+
+      ctx.clearRect(-40, -40, W + 80, H + 80);
+
+      if (blueOrb) drawOrb(blueOrb.x, blueOrb.y, 26, '#38bdf8', 'rgba(14, 165, 233, 0.45)');
+      if (redOrb) drawOrb(redOrb.x, redOrb.y, 26, '#ff2a55', 'rgba(244, 63, 94, 0.45)');
+      if (purpleOrb) drawOrb(purpleOrb.x, purpleOrb.y, purpleOrb.r, '#e879f9', 'rgba(147, 51, 234, 0.65)');
+
+      // শকওয়েভ
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        const s = shockwaves[i];
+        s.r += (s.maxR - s.r) * 0.14;
+        s.alpha -= 0.035;
+        if (s.alpha <= 0) {
+          shockwaves.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = s.color;
+        ctx.globalAlpha = Math.max(0, s.alpha);
+        ctx.lineWidth = 8 * s.alpha + 1;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // পার্টিকেল
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= 0.96;
+        p.vy *= 0.96;
+        p.life -= p.decay;
+        if (p.life <= 0) {
+          particles.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.restore();
+
+      // HUD আপডেট
+      if (purpleOrb) stateEl.textContent = 'State: HOLLOW PURPLE';
+      else if (blueOrb && redOrb) stateEl.textContent = 'State: MERGING...';
+      else if (blueOrb) stateEl.textContent = 'State: BLUE (আঙুল 1)';
+      else if (redOrb) stateEl.textContent = 'State: RED (আঙুল 2)';
+      else stateEl.textContent = 'State: IDLE';
+
+      requestAnimationFrame(render);
+    }
+    render();
+
+    // আঙুল দিয়ে টুকা (flick/speed) ডিটেকশন
+    function checkFlick(x, y) {
+      if (prevFinger) {
+        const speed = Math.hypot(x - prevFinger.x, y - prevFinger.y);
+        if (speed > 75) {
+          if (purpleOrb) {
+            launchPurpleFrom(purpleOrb.x, purpleOrb.y);
+          } else if (blueOrb || redOrb) {
+            const orb = blueOrb || redOrb;
+            triggerBlast(orb.x, orb.y, blueOrb ? '#38bdf8' : '#ff2a55');
+            blueOrb = null;
+            redOrb = null;
+          } else {
+            triggerBlast(x, y, '#c084fc');
+          }
+        }
+      }
+      prevFinger = { x, y };
+    }
+
+    // MediaPipe Hands সেটআপ
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.65,
+      minTrackingConfidence: 0.6
+    });
+
+    hands.onResults((results) => {
+      const landmarks = results.multiHandLandmarks || [];
+      if (landmarks.length === 0) {
+        blueOrb = null;
+        redOrb = null;
+        prevFinger = null;
+        return;
+      }
+
+      // প্রথম হাতের Index Finger Tip (landmark 8) -> Blue
+      const h1 = landmarks[0][8];
+      const x1 = (1 - h1.x) * W;
+      const y1 = h1.y * H;
+
+      if (!purpleOrb) {
+        blueOrb = { x: x1, y: y1 };
+      }
+      checkFlick(x1, y1);
+
+      // দ্বিতীয় হাত থাকলে -> Red
+      if (landmarks.length >= 2) {
+        const h2 = landmarks[1][8];
+        const x2 = (1 - h2.x) * W;
+        const y2 = h2.y * H;
+        if (!purpleOrb) {
+          redOrb = { x: x2, y: y2 };
+        }
+      } else {
+        redOrb = null;
+      }
+    });
+
+    async function startCamera() {
+      try {
+        statusEl.textContent = 'Camera: Starting...';
+        const cam = new Camera(video, {
+          onFrame: async () => {
+            await hands.send({ image: video });
+          },
+          facingMode: 'user',
+          width: 640,
+          height: 480
+        });
+        await cam.start();
+        statusEl.textContent = 'Camera: Active (Front)';
+      } catch (err) {
+        statusEl.textContent = 'Camera Blocked — Use Touch / Test Buttons';
+      }
+    }
+
+    // টেস্ট ও টাচ সাপোর্ট
+    document.getElementById('btnCam').onclick = startCamera;
+    document.getElementById('btnTestBlue').onclick = () => {
+      blueOrb = { x: W * 0.35, y: H * 0.55 };
+      playTone(320, 0.18, 'sine', 0.08);
+    };
+    document.getElementById('btnTestRed').onclick = () => {
+      redOrb = { x: W * 0.65, y: H * 0.55 };
+      playTone(220, 0.18, 'sawtooth', 0.08);
+    };
+    document.getElementById('btnTestPurple').onclick = () => {
+      blueOrb = { x: W * 0.48, y: H * 0.5 };
+      redOrb = { x: W * 0.52, y: H * 0.5 };
+    };
+    document.getElementById('btnFlick').onclick = () => {
+      if (purpleOrb) launchPurpleFrom(purpleOrb.x, purpleOrb.y);
+      else triggerBlast(W * 0.78, H * 0.35, '#c084fc');
+    };
+
+    canvas.style.pointerEvents = 'auto';
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!blueOrb) blueOrb = { x: e.clientX, y: e.clientY };
+      else if (!redOrb) redOrb = { x: e.clientX, y: e.clientY };
+      else if (purpleOrb) launchPurpleFrom(purpleOrb.x, purpleOrb.y);
+      else triggerBlast(e.clientX, e.clientY, '#c084fc');
+    });
+  </script>
+</body>
+</html>
